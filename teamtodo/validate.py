@@ -43,10 +43,17 @@ def _squash(text: str) -> str:
 
 
 def _find_source(evidence, messages: list[Message]) -> Message | None:
+    """근거 전체가 한 메시지에 있거나, 이어 붙인 경우 줄마다 어떤 메시지에 그대로 있어야 한다. 기준은 첫 줄의 메시지다."""
     if not isinstance(evidence, str) or not evidence.strip():
         return None
-    quote = _squash(evidence)
-    return next((m for m in messages if quote in _squash(m.text)), None)
+
+    def holder(quote: str) -> Message | None:
+        return next((m for m in messages if quote in _squash(m.text)), None)
+
+    if whole := holder(_squash(evidence)):
+        return whole
+    holders = [holder(_squash(line)) for line in evidence.splitlines() if line.strip()]
+    return holders[0] if holders and all(holders) else None
 
 
 def _canonical(who, roster: list[Member]) -> str | None:
