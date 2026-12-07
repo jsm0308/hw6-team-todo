@@ -1,6 +1,10 @@
 """카카오톡 PC 대화 내보내기(.txt)를 메시지 목록으로 바꾼다."""
-from dataclasses import dataclass
-from datetime import datetime
+import re
+from dataclasses import dataclass, replace
+from datetime import date, datetime
+
+DATE_LINE = re.compile(r"^-+\s*(\d{4})년 (\d{1,2})월 (\d{1,2})일 \S+요일\s*-+$")
+MSG_LINE = re.compile(r"^\[(.+?)\] \[(오전|오후) (\d{1,2}):(\d{2})\] ?(.*)$")
 
 
 @dataclass(frozen=True)
@@ -11,5 +15,22 @@ class Message:
     text: str
 
 
+def _hour24(ampm: str, hour: int) -> int:
+    hour %= 12
+    return hour + 12 if ampm == "오후" else hour
+
+
 def parse_chat(text: str) -> list[Message]:
-    return []
+    msgs: list[Message] = []
+    day: date | None = None
+    for line in text.splitlines():
+        if m := DATE_LINE.match(line.strip()):
+            day = date(int(m[1]), int(m[2]), int(m[3]))
+            continue
+        if day and (m := MSG_LINE.match(line)):
+            at = datetime(day.year, day.month, day.day, _hour24(m[2], int(m[3])), int(m[4]))
+            msgs.append(Message(len(msgs) + 1, m[1], at, m[5]))
+            continue
+        if msgs and line.strip():
+            msgs[-1] = replace(msgs[-1], text=msgs[-1].text + "\n" + line)
+    return msgs
