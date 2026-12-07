@@ -9,3 +9,10 @@ docs
 .env.*
 .github
 Dockerfile
+**/__pycache__
+**/*.py[cod]
+**/*.db
+**/*.db-wal
+**/*.db-shm
+samples
+*.md
