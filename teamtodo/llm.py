@@ -20,10 +20,12 @@ JSON 객체 하나로만 답한다: {"tasks": [{"id": "T1", "who": "팀원 이�
 - evidence는 대화 원문을 한 글자도 바꾸지 말고 복사한다.
 - 날짜를 계산하지 말고 due_text에 들은 그대로 적는다."""
 
-DUE = r"(?:(?:이번|다음)\s*주\s*)?(?:[월화수목금토일]요일|오늘|내일|모레|\d{1,2}/\d{1,2}|\d{1,2}월\s*\d{1,2}일)까지"
-SELF_VERB = re.compile(r"\s*(?:할게요?|할께요?|맡을게요?|만들게요?|하겠습니다|맡겠습니다)\s*[.!~]*$")
-ASK_VERB = re.compile(r"\s*(?:부탁해요?|부탁드립니다|해\s?줘|해\s?주세요)\s*[.!~]*$")
-MENTION = re.compile(r"^@(\S+)\s+(.+)$", re.S)
+DUE = re.compile(r"(?:(?:이번|다음)\s*주\s*)?(?:[월화수목금토일]요일|오늘|내일|모레|\d{1,2}/\d{1,2}|\d{1,2}월\s*\d{1,2}일)(?:까지)?")
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+|\n")
+NOISE_WORD = re.compile(r"^[ㅠㅜㅋㅎ~!.?^]+$")
+PRONOUNS = {"내가", "나는", "나도", "제가", "저는", "저도"}
+FILLERS = {"아", "앗", "그리고", "그럼", "근데", "그래서", "일단", "아무튼"}
+ASK_WORDS = {"부탁", "부탁해", "부탁해요", "부탁드립니다", "부탁드려요"}
 
 
 @dataclass
@@ -53,29 +55,58 @@ def parse_reply(text) -> list | None:
     return data if isinstance(data, list) else None
 
 
-def _clean_title(text: str) -> str:
-    text = re.sub(r"(?:^|\s)(?:내가|나는|나도|제가|저는|저도)(?=\s|$)", " ", text)
-    text = " ".join(text.split())
-    return re.sub(r"(?<=\S)(?:은|는|을|를)$", "", text)
+def _has_rieul_final(ch: str) -> bool:
+    code = ord(ch) - 0xAC00
+    return 0 <= code < 11172 and code % 28 == 8
+
+
+def _is_promise(word: str) -> bool:
+    """'할게', '끝낼게', '돌릴께요', '하겠습니다'처럼 말한 사람이 맡겠다는 끝말인가."""
+    w = word.removesuffix("요")
+    if w.endswith("겠습니다"):
+        return True
+    return len(w) >= 2 and w[-1] in "게께" and _has_rieul_final(w[-2])
+
+
+def _is_request(word: str) -> bool:
+    w = word.removesuffix("요")
+    return w in ASK_WORDS or w.endswith("줘") or word.endswith("주세요")
+
+
+def _clean_title(words: list[str]) -> str:
+    words = [w for w in DUE.sub(" ", " ".join(words)).split() if w not in PRONOUNS]
+    while words and words[0] in FILLERS:
+        words.pop(0)
+    if words and words[-1] == "해":
+        words.pop()
+    return re.sub(r"(?<=\S)(?:은|는|을|를)$", "", " ".join(words))
 
 
 def rule_extract(messages: list[Message]) -> list[dict]:
-    """'@이름 ~ 부탁해'는 언급된 사람, '~ 할게'는 말한 사람의 할 일로 본다."""
+    """'@이름 ~ 부탁해/~줘'는 언급된 사람, '~ㄹ게'는 말한 사람의 할 일로 본다. 메시지마다 첫 문장 하나만 본다."""
     items = []
     for m in messages:
         body = " ".join(m.text.split())
-        due = re.search(DUE, body)
-        rest = (body[:due.start()] + " " + body[due.end():]) if due else body
-        if (mention := MENTION.match(rest.strip())) and ASK_VERB.search(mention[2]):
-            who, title = mention[1], ASK_VERB.sub("", mention[2])
-        elif SELF_VERB.search(rest):
-            who, title = m.speaker, SELF_VERB.sub("", rest)
-        else:
-            continue
-        title = _clean_title(title)
-        if title:
-            items.append({"id": f"R{m.idx}", "who": who, "title": title,
-                          "due_text": due[0] if due else None, "evidence": body})
+        due = DUE.search(body)
+        for sentence in SENTENCE_END.split(m.text.strip()):
+            if sentence.rstrip().endswith("?"):
+                continue
+            words = sentence.split()
+            while words and NOISE_WORD.match(words[-1]):
+                words.pop()
+            if not words:
+                continue
+            last = words[-1].rstrip(".!~")
+            if words[0].startswith("@") and len(words) > 2 and _is_request(last):
+                who, title = words[0][1:], _clean_title(words[1:-1])
+            elif _is_promise(last):
+                who, title = m.speaker, _clean_title(words[:-1])
+            else:
+                continue
+            if title:
+                items.append({"id": f"R{m.idx}", "who": who, "title": title,
+                              "due_text": due[0] if due else None, "evidence": body})
+            break
     return items
 
 
