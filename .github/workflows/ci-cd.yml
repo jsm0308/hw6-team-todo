@@ -1,0 +1,138 @@
+name: CI/CD
+
+# push → test → build → deploy. test가 실패하면 build와 deploy는 실행되지 않는다.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ${{ vars.DOCKERHUB_USERNAME || 'jsm0308' }}/hw6-team-todo
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # 테스트는 실제 LLM·메일을 부르지 않으므로 어떤 Secret도 받지 않는다.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+
+  build:
+    name: build
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          push: false
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+      - name: Smoke test the image (no keys → fallback mode)
+        run: |
+          set -euo pipefail
+          docker run -d --name smoke -p 127.0.0.1:8000:8000 -e APP_VERSION="${GITHUB_SHA}" "${IMAGE}:${GITHUB_SHA}"
+          for i in $(seq 1 30); do
+            if body=$(curl -fsS http://127.0.0.1:8000/health); then
+              echo "$body"
+              python3 -c "import json,os,sys; b=json.loads(sys.argv[1]); assert b['status']=='ok' and b['version']==os.environ['GITHUB_SHA'] and b['llm']=='fallback_only', b" "$body"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs smoke
+          exit 1
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME || 'jsm0308' }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Push image
+        run: |
+          docker tag "${IMAGE}:${GITHUB_SHA}" "${IMAGE}:latest"
+          docker push "${IMAGE}:${GITHUB_SHA}"
+          docker push "${IMAGE}:latest"
+
+  deploy:
+    name: deploy
+    needs: build
+    runs-on: [self-hosted, Windows, X64, hw6]
+    timeout-minutes: 10
+    steps:
+      - name: Deploy, check /health, roll back on failure
+        shell: powershell
+        env:
+          TAG: ${{ github.sha }}
+          # 키는 배포 단계에서만 받아 컨테이너 환경변수로 넘긴다(명령줄에는 이름만 쓴다).
+          FACTCHAT_API_KEY: ${{ secrets.FACTCHAT_API_KEY }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          SMTP_USER: ${{ vars.SMTP_USER || 'jsmjsm030804@gmail.com' }}
+          EMAIL_SEND_ENABLED: ${{ vars.EMAIL_SEND_ENABLED || '1' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $image = "$env:IMAGE`:$env:TAG"
+          $name = 'hw6-team-todo'
+          $volume = 'hw6-team-todo-data'
+          $backup = "$name-previous-$env:GITHUB_RUN_ID"
+          $url = 'http://127.0.0.1:10006/health'
+
+          function Docker { & docker @args; if ($LASTEXITCODE -ne 0) { throw "docker $($args[0]) failed" } }
+
+          Docker pull $image
+          $had = @(docker ps -a --format '{{.Names}}') -contains $name
+          if ($had) {
+            $prevVersion = try { (Invoke-RestMethod $url -TimeoutSec 3).version } catch { 'unknown' }
+            Write-Host "Previous version: $prevVersion"
+            Docker stop $name
+            Docker rename $name $backup
+          }
+          try {
+            Docker run -d --name $name --restart unless-stopped `
+              -p 127.0.0.1:10006:8000 `
+              --mount "source=$volume,target=/app/data" `
+              -e APP_VERSION=$env:TAG -e FACTCHAT_API_KEY -e SMTP_PASSWORD -e SMTP_USER -e EMAIL_SEND_ENABLED `
+              $image
+            $ok = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              try {
+                $h = Invoke-RestMethod $url -TimeoutSec 3
+                if ($h.status -eq 'ok' -and $h.version -eq $env:TAG) { $ok = $true; break }
+              } catch { }
+              Start-Sleep -Seconds 2
+            }
+            if (-not $ok) { throw '/health did not report status ok with the new commit.' }
+          } catch {
+            $failure = $_
+            docker logs $name
+            docker rm -f $name
+            if ($had) { Docker rename $backup $name; Docker start $name; Write-Host 'Rolled back to the previous container.' }
+            throw $failure
+          }
+          if ($had) { Docker rm $backup }
+          @(
+            '## Deployed',
+            "- Image: $image",
+            "- /health: status=$($h.status), version=$($h.version), llm=$($h.llm), email=$($h.email)",
+            "- Data volume: $volume (kept across redeploys), runs so far: $($h.stats.runs)",
+            '- URL: http://127.0.0.1:10006/'
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
