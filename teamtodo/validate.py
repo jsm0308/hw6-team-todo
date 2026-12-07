@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from teamtodo.chatlog import Message
+from teamtodo.dates import resolve_due
 
 
 @dataclass(frozen=True)
@@ -69,12 +70,17 @@ def validate_items(items: list, messages: list[Message], roster: list[Member]) -
         if who is None:
             result.rejected.append((raw, "unknown_assignee"))
             continue
+        start = source.at.date()
+        due = resolve_due(raw.get("due_text"), start) or resolve_due(raw.get("due"), start)
+        if due is not None and due < start:
+            result.rejected.append((raw, "bad_due"))
+            continue
         tid = raw.get("id") if isinstance(raw.get("id"), str) and raw["id"] not in used_ids else None
         while tid is None or tid in used_ids:
             tid = f"T{len(used_ids) + 1}" if tid is None else tid + "'"
         used_ids.add(tid)
         result.accepted.append(Task(
-            id=tid, who=who, title=raw["title"].strip(), start=source.at.date(),
+            id=tid, who=who, title=raw["title"].strip(), start=start, due=due,
             deps=[d for d in raw.get("deps") or [] if isinstance(d, str)],
             why=raw.get("why") if isinstance(raw.get("why"), str) else "",
             steps=[s for s in raw.get("steps") or [] if isinstance(s, str)],
