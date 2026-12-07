@@ -1,10 +1,12 @@
 """대화 한 개를 처리하는 흐름: 파싱 → 추출(LLM 또는 규칙) → 검증 → 합치기 → 선행 관계 정리."""
+import hashlib
 from collections import Counter
 from dataclasses import dataclass, field
 
-from teamtodo.llm import Call, Stats
-from teamtodo.roadmap import Issue
-from teamtodo.validate import Member, Task
+from teamtodo.chatlog import parse_chat
+from teamtodo.llm import Call, Stats, extract_tasks
+from teamtodo.roadmap import Issue, link_tasks, merge_duplicates
+from teamtodo.validate import Member, Task, validate_items
 
 
 @dataclass
@@ -17,8 +19,13 @@ class Outcome:
 
 
 def chat_id_of(text: str) -> str:
-    return ""
+    return hashlib.sha256(text.strip().encode()).hexdigest()[:16]
 
 
 def process_chat(text: str, roster: list[Member], call: Call | None, stats: Stats) -> Outcome:
-    return Outcome("", "")
+    messages = parse_chat(text)
+    items, source = extract_tasks(messages, roster, call, stats)
+    result = validate_items(items, messages, roster)
+    tasks = merge_duplicates(result.accepted)
+    issues = link_tasks(tasks)
+    return Outcome(chat_id_of(text), source, tasks, result.counts, issues)
