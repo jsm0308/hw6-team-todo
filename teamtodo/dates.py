@@ -4,6 +4,7 @@ from datetime import date, timedelta
 
 WEEKDAYS = "월화수목금토일"
 DAY_WORDS = {"오늘": 0, "내일": 1, "모레": 2}
+TIME_OF_DAY = re.compile(r"\s+(?:(?:오전|오후|아침|점심|저녁|밤|새벽|낮)(?:\s*\d{1,2}\s*시(?:\s*\d{1,2}\s*분)?)?|\d{1,2}\s*시(?:\s*\d{1,2}\s*분)?)(?:\s*(?:전|쯤))?$")
 
 
 def _safe_date(y: int, m: int, d: int) -> date | None:
@@ -16,7 +17,7 @@ def _safe_date(y: int, m: int, d: int) -> date | None:
 def resolve_due(text, ref: date) -> date | None:
     if not isinstance(text, str):
         return None
-    s = text.strip().removesuffix("까지").strip()
+    s = TIME_OF_DAY.sub("", text.strip().removesuffix("까지").strip())
     if s in DAY_WORDS:
         return ref + timedelta(days=DAY_WORDS[s])
     if m := re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", s):
