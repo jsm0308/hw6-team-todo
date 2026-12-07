@@ -40,4 +40,4 @@
 
 ## 명령
 - 테스트: `python -m pytest -q`
-- 로컬 실행: `uvicorn teamtodo.web:app --reload`
+- 로컬 실행: `uvicorn teamtodo.main:app --reload`
