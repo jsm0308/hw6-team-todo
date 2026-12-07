@@ -1,10 +1,13 @@
 """FastAPI 화면과 /health."""
+import re
 from dataclasses import asdict
 from datetime import date
 from html import escape
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Form
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from teamtodo.llm import Stats, client_from_env
 from teamtodo.outbox import Planned, build_digest, deliver, plan_emails, recipients_for, sending_enabled
@@ -19,6 +22,10 @@ REASONS = {
 }
 
 
+MAX_CHAT_CHARS = 200_000
+EMAIL = re.compile(r"[^@\s,;<>\"']+@[^@\s,;<>\"']+\.[^@\s,;<>\"']+")
+
+
 def parse_roster(text: str) -> list[Member]:
     """한 줄에 한 명: '이름 | 별명, 별명 | 이메일'."""
     members = []
@@ -27,7 +34,8 @@ def parse_roster(text: str) -> list[Member]:
         if not parts[0]:
             continue
         aliases = tuple(a for a in parts[1].replace(",", " ").split() if a)
-        members.append(Member(parts[0], aliases, parts[2] or None))
+        email = parts[2] if EMAIL.fullmatch(parts[2]) else None  # 주소는 정확히 하나만
+        members.append(Member(parts[0], aliases, email))
     return members
 
 
@@ -37,12 +45,26 @@ def roster_text(roster: list[Member]) -> str:
 
 def create_app(env: dict, db_path, call=None, send=None) -> FastAPI:
     app = FastAPI(title="팀플 할 일 추출기")
+    hosts = [h.strip() for h in (env.get("ALLOWED_HOSTS") or "127.0.0.1,localhost").split(",") if h.strip()]
+
+    @app.middleware("http")
+    async def reject_cross_site_posts(request: Request, call_next):
+        """다른 사이트의 폼이 명단을 바꾸거나 메일을 보내게 하지 못하게 한다(CSRF)."""
+        if request.method == "POST":
+            origin = request.headers.get("origin")
+            if request.headers.get("sec-fetch-site") in ("cross-site", "same-site") or                     (origin is not None and urlsplit(origin).hostname not in hosts):
+                return PlainTextResponse("cross-site request rejected", status_code=403)
+        return await call_next(request)
+
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)  # DNS 리바인딩 방지
     store = Store(db_path)
     call = call if call is not None else client_from_env(env)
     can_send = sending_enabled(env) and send is not None
     version = env.get("APP_VERSION") or "dev"
 
     def run(chat: str) -> Outcome:
+        if len(chat) > MAX_CHAT_CHARS:
+            raise HTTPException(413, "대화가 너무 깁니다.")
         roster, stats = store.load_roster(), Stats()
         out = process_chat(chat, roster, call, stats)
         store.add_stats(stats, discarded=sum(out.discarded.values()))
