@@ -25,12 +25,19 @@ def parse_chat(text: str) -> list[Message]:
     day: date | None = None
     for line in text.splitlines():
         if m := DATE_LINE.match(line.strip()):
-            day = date(int(m[1]), int(m[2]), int(m[3]))
+            try:
+                day = date(int(m[1]), int(m[2]), int(m[3]))
+            except ValueError:  # 없는 날짜 줄은 무시하고 앞 날짜를 유지
+                pass
             continue
         if day and (m := MSG_LINE.match(line)):
-            at = datetime(day.year, day.month, day.day, _hour24(m[2], int(m[3])), int(m[4]))
-            msgs.append(Message(len(msgs) + 1, m[1], at, m[5]))
-            continue
+            try:
+                at = datetime(day.year, day.month, day.day, _hour24(m[2], int(m[3])), int(m[4]))
+            except ValueError:  # 없는 시각이면 메시지로 보지 않고 아래에서 앞 메시지에 이어 붙인다
+                at = None
+            if at:
+                msgs.append(Message(len(msgs) + 1, m[1], at, m[5]))
+                continue
         if msgs and line.strip():
             msgs[-1] = replace(msgs[-1], text=msgs[-1].text + "\n" + line)
     return msgs

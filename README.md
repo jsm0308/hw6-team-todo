@@ -67,15 +67,16 @@ docker run -p 127.0.0.1:8000:8000 -v hw6-team-todo-data:/app/data hw6-team-todo
 
 | # | 규칙 (X이면 Y) | 이유 코드 | 테스트 |
 |---|---|---|---|
-| 1 | 근거 문장이 원문 대화에 그대로 없으면 버린다 | `no_evidence` | `test_validate.py` |
+| 1 | 근거 문장이 원문 대화에 그대로 없으면 버린다. 여러 메시지를 이어 붙인 근거는 줄마다 원문에 있어야 하고, 4자 미만은 근거로 보지 않는다 | `no_evidence` | `test_validate.py`, `test_review_validate.py` |
 | 2 | 담당자가 팀원 명단(별명 포함)에 없으면 버린다 | `unknown_assignee` | `test_validate.py` |
-| 3 | "내일까지"·"금요일까지"는 그 말을 한 메시지 날짜 기준으로 계산하고, 마감이 그보다 앞이면 버린다 | `bad_due` | `test_dates.py`, `test_validate.py` |
+| 3 | "내일까지"·"금요일 오전까지"는 그 말을 한 메시지 날짜 기준으로 계산하고(시간대는 무시, 연말의 "1/5"는 다음 해), 마감이 그보다 앞이면 버린다 | `bad_due` | `test_dates.py`, `test_review_dates.py` |
 | 4 | 없는 업무를 가리키는 선행 연결은 지우고, 순환을 만드는 연결은 거부한다 | `unknown_dep`, `cycle` | `test_roadmap.py` |
 | 5 | 후행 업무의 마감이 선행 업무의 마감보다 빠르면 경고한다 | `schedule_conflict` | `test_roadmap.py` |
 | 6 | 같은 담당자의 사실상 같은 제목은 합치고 나중 메시지의 기한을 따른다 | — | `test_roadmap.py` |
 | 7 | 메일 수신자는 명단에 등록된 주소만 허용한다 | `not_in_roster` | `test_outbox.py` |
 | 8 | 같은 대화·같은 수신자에게 두 번 보내지 않는다 | `already_sent` | `test_outbox.py`, `test_web.py` |
 | 9 | 발송 설정이 없으면 보내지 않고 미리보기로 둔다 | `send_disabled` | `test_outbox.py`, `test_web.py` |
+| 10 | 다른 사이트에서 온 POST와 모르는 Host는 거부하고, 이메일 칸에는 주소 하나만 받는다 | 403 / 400 | `test_review_web.py` |
 
 ## LLM을 믿지 않는 방법
 
@@ -86,6 +87,16 @@ docker run -p 127.0.0.1:8000:8000 -v hw6-team-todo-data:/app/data hw6-team-todo
 | 날짜를 잘못 계산한다 | LLM은 기한 표현만 적고, 날짜는 코드가 계산 | `test_dates.py` |
 | JSON이 아닌 글로 답한다 | 한 번만 다시 요청 | `test_llm.py` |
 | 두 번 실패·시간 초과·키 없음 | 규칙 기반 추출(`@이름 ~ 부탁해`, `~ 할게`) | `test_llm.py`, `test_service.py` |
+
+### 실제 ChatKHU로 돌려 보고 배운 것
+
+가짜 응답 테스트는 모두 통과했지만, 실제 모델은 다음처럼 답했다. 두 경우 모두 테스트를 먼저 쓰고 규칙을 고쳤다.
+
+- 근거를 **여러 메시지에서 줄바꿈으로 이어 붙여** 냈다. 그래서 `no_evidence`로 버려졌다. → 줄마다 원문에 있으면 인정한다.
+- 기한을 "금요일 **오전**까지"처럼 시간대를 붙여 냈다. 그래서 기한 없음이 됐다. → 시간대 표현을 떼고 계산한다.
+- 같은 대화도 실행마다 결과가 달랐다(8건 중 1건 버림, 5건 모두 통과).
+
+리뷰에서 나온 지적과 반영 내역은 [docs/REVIEW.md](docs/REVIEW.md)에 있다.
 
 LLM 호출·실패·대체·버린 항목 수는 화면 아래와 `/health`의 `stats`에 누적됩니다. 팀원 이메일 주소는 LLM에 보내지 않습니다.
 

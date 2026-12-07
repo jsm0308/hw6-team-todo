@@ -43,6 +43,19 @@ def test_evidence_matches_even_if_line_breaks_were_flattened():
     assert r.accepted[0].source_idx == 2
 
 
+# 실제 ChatKHU 실행에서 배운 것: 근거를 여러 메시지에서 줄바꿈으로 이어 붙여 낸다
+def test_evidence_joined_from_several_messages_is_accepted_when_every_line_is_quoted():
+    joined = "데이터 검사는 내가 내일까지 할게\n나는 금요일까지\n발표 자료 만들게"
+    r = validate_items([item(evidence=joined)], MSGS, ROSTER)
+    assert r.accepted and r.accepted[0].source_idx == 1  # 첫 줄의 메시지가 기준
+
+
+def test_joined_evidence_with_one_invented_line_is_still_no_evidence():
+    joined = "데이터 검사는 내가 내일까지 할게\n승민이 검사 결과도 공유하기로 함"
+    r = validate_items([item(evidence=joined)], MSGS, ROSTER)
+    assert r.counts["no_evidence"] == 1
+
+
 # 규칙 2: 담당자는 팀원 명단(별명 포함)에 있어야 한다
 def test_alias_is_mapped_to_the_roster_name():
     r = validate_items([item(who="승민")], MSGS, ROSTER)

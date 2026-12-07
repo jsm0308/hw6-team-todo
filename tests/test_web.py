@@ -14,7 +14,8 @@ ROSTER = "장승민 | 승민 | me@gmail.com\n이건 | 건 | me@khu.ac.kr\n이신
 
 def client(tmp_path, env=None, call=None, send=None):
     env = {"APP_VERSION": "abc123"} | (env or {})
-    return TestClient(create_app(env, db_path=tmp_path / "app.db", call=call, send=send))
+    # 서비스는 127.0.0.1로만 접근한다(Host 검사). TestClient 기본 Host인 testserver 대신 로컬 주소를 쓴다.
+    return TestClient(create_app(env, db_path=tmp_path / "app.db", call=call, send=send), base_url="http://127.0.0.1:10006")
 
 
 def test_health_reports_db_llm_mail_and_version(tmp_path):

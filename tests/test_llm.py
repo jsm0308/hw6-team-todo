@@ -1,6 +1,8 @@
 import json
 from datetime import datetime
 
+import pytest
+
 from teamtodo.chatlog import Message
 from teamtodo.llm import Stats, build_prompt, client_from_env, extract_tasks, make_chatkhu_call, rule_extract
 from teamtodo.validate import Member
@@ -87,6 +89,30 @@ def test_rule_extract_takes_mentioned_member_as_assignee():
 
 def test_rule_extract_ignores_messages_without_a_task():
     assert len(rule_extract(MSGS)) == 2
+
+
+def _one(speaker, text):
+    return rule_extract([Message(1, speaker, datetime(2026, 12, 7, 16, 0), text)])
+
+
+@pytest.mark.parametrize("text, who, title, due", [
+    ("데이터 전처리는 내가 내일까지 끝낼게", "장승민", "데이터 전처리", "내일까지"),  # '할게' 말고 다른 ~ㄹ게
+    ("아 그리고 GPU 예약은 내가 오늘 할게", "장승민", "GPU 예약", "오늘"),          # 군말, '까지' 없는 기한
+    ("@이신형 발표 자료 그래프도 넣어줘", "이신형", "발표 자료 그래프도", None),      # '해줘' 말고 다른 ~줘
+])
+def test_rule_extract_handles_common_chat_phrasing(text, who, title, due):
+    t = _one("장승민", text)[0]
+    assert (t["who"], t["title"], t["due_text"]) == (who, title, due)
+
+
+def test_rule_extract_finds_due_in_the_next_sentence_of_the_same_message():
+    t = _one("장승민", "보고서는 마지막에 내가 합칠게. 다음 주 월요일까지")[0]
+    assert t["title"].startswith("보고서") and t["due_text"] == "다음 주 월요일까지"
+
+
+@pytest.mark.parametrize("text", ["ㅇㅋㅇㅋ", "근데 보고서는 누가 써?", "다들 수고! 이번 주 할 거 정리하자"])
+def test_rule_extract_skips_chatter_and_questions(text):
+    assert _one("이건", text) == []
 
 
 # 실제 호출 함수: 키 없으면 만들지 않고, 키는 Authorization 헤더에만 넣는다

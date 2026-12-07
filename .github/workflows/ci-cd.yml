@@ -49,29 +49,25 @@ jobs:
           load: true
           push: false
           tags: ${{ env.IMAGE }}:${{ github.sha }}
-      - name: Smoke test the image (no keys → fallback mode)
+      - name: Smoke test the image (no keys → fallback mode, one write)
         run: |
           set -euo pipefail
+          trap 'docker logs --tail 50 smoke || true' ERR
           docker run -d --name smoke -p 127.0.0.1:8000:8000 -e APP_VERSION="${GITHUB_SHA}" "${IMAGE}:${GITHUB_SHA}"
           for i in $(seq 1 30); do
-            if body=$(curl -fsS http://127.0.0.1:8000/health); then
-              echo "$body"
-              python3 -c "import json,os,sys; b=json.loads(sys.argv[1]); assert b['status']=='ok' and b['version']==os.environ['GITHUB_SHA'] and b['llm']=='fallback_only', b" "$body"
-              exit 0
-            fi
+            body=$(curl -fsS http://127.0.0.1:8000/health) && break
             sleep 2
           done
-          docker logs smoke
-          exit 1
+          echo "$body"
+          python3 -c "import json,os,sys; b=json.loads(sys.argv[1]); assert b['status']=='ok' and b['version']==os.environ['GITHUB_SHA'] and b['llm']=='fallback_only', b" "$body"
+          curl -fsS -o /dev/null --data-urlencode "roster=smoke | | smoke@example.com" http://127.0.0.1:8000/roster
       - uses: docker/login-action@v3
         with:
           username: ${{ vars.DOCKERHUB_USERNAME || 'jsm0308' }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Push image
-        run: |
-          docker tag "${IMAGE}:${GITHUB_SHA}" "${IMAGE}:latest"
-          docker push "${IMAGE}:${GITHUB_SHA}"
-          docker push "${IMAGE}:latest"
+        # 배포는 커밋 SHA 태그로만 한다. 옛 run을 다시 돌려도 latest가 과거로 되돌아가지 않게 latest는 쓰지 않는다.
+        run: docker push "${IMAGE}:${GITHUB_SHA}"
 
   deploy:
     name: deploy
@@ -92,27 +88,41 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $image = "$env:IMAGE`:$env:TAG"
           $name = 'hw6-team-todo'
+          $backup = 'hw6-team-todo-previous'
           $volume = 'hw6-team-todo-data'
-          $backup = "$name-previous-$env:GITHUB_RUN_ID"
           $url = 'http://127.0.0.1:10006/health'
 
           # PowerShell 함수 이름은 대소문자를 구분하지 않아 'Docker'로 지으면 docker 호출이 자기 자신을 부른다.
           function Invoke-Docker { & docker @args; if ($LASTEXITCODE -ne 0) { throw "docker $($args[0]) failed" } }
+          function Get-Names { $n = @(& docker ps -a --format '{{.Names}}'); if ($LASTEXITCODE -ne 0) { throw 'docker ps failed' }; $n }
 
-          Invoke-Docker pull $image
-          $had = @(docker ps -a --format '{{.Names}}') -contains $name
-          if ($had) {
-            $prevVersion = try { (Invoke-RestMethod $url -TimeoutSec 3).version } catch { 'unknown' }
-            Write-Host "Previous version: $prevVersion"
-            Invoke-Docker stop $name
-            Invoke-Docker rename $name $backup
+          # 앞선 실행이 취소·시간 초과로 끝나 백업만 남았으면 먼저 되살리고, 남은 백업은 정리한다.
+          $names = Get-Names
+          if (($names -contains $backup) -and -not ($names -contains $name)) {
+            Invoke-Docker rename $backup $name
+            Invoke-Docker start $name
+            Write-Host 'Recovered the container left by an interrupted run.'
+          } elseif ($names -contains $backup) {
+            Invoke-Docker rm -f $backup
           }
+
+          Invoke-Docker pull $image   # 기존 서비스를 멈추기 전에 내려받는다
+          $had = (Get-Names) -contains $name
+          $stopped = $false
+          $newId = $null
           try {
-            Invoke-Docker run -d --name $name --restart unless-stopped `
+            if ($had) {
+              try { Write-Host "Previous version: $((Invoke-RestMethod $url -TimeoutSec 3).version)" } catch { }
+              Invoke-Docker stop $name
+              $stopped = $true
+              Invoke-Docker rename $name $backup
+            }
+            $newId = & docker run -d --name $name --restart unless-stopped `
               -p 127.0.0.1:10006:8000 `
               --mount "source=$volume,target=/app/data" `
               -e APP_VERSION=$env:TAG -e FACTCHAT_API_KEY -e SMTP_PASSWORD -e SMTP_USER -e EMAIL_SEND_ENABLED `
               $image
+            if ($LASTEXITCODE -ne 0) { $newId = $null; throw 'docker run failed' }
             $ok = $false
             for ($i = 0; $i -lt 30; $i++) {
               try {
@@ -124,9 +134,14 @@ jobs:
             if (-not $ok) { throw '/health did not report status ok with the new commit.' }
           } catch {
             $failure = $_
-            docker logs $name
-            docker rm -f $name
-            if ($had) { Invoke-Docker rename $backup $name; Invoke-Docker start $name; Write-Host 'Rolled back to the previous container.' }
+            # 이번에 만든 컨테이너만 지운다(이름이 아니라 ID로).
+            if ($newId) { & docker logs --tail 50 $newId; & docker rm -f $newId | Out-Null }
+            if ($had) {
+              $now = @(& docker ps -a --format '{{.Names}}')
+              if (-not ($now -contains $name) -and ($now -contains $backup)) { & docker rename $backup $name }
+              if ($stopped) { & docker start $name | Out-Null }
+              Write-Host 'Rolled back to the previous container.'
+            }
             throw $failure
           }
           if ($had) { Invoke-Docker rm $backup }

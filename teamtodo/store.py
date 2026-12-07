@@ -18,18 +18,23 @@ COUNTERS = ("llm_calls", "llm_failures", "fallbacks", "discarded")
 
 
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, timeout: float = 5.0):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db = sqlite3.connect(path, timeout=timeout, check_same_thread=False)
         self.db.executescript(SCHEMA)
 
     def close(self):
         self.db.close()
 
     def ping(self) -> bool:
+        """읽기만이 아니라 쓰기 잠금까지 잡아 본다. 권한·잠금 문제로 쓸 수 없으면 False."""
         try:
-            return self.db.execute("SELECT 1").fetchone() == (1,)
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("ROLLBACK")
+            return True
         except sqlite3.Error:
+            if self.db.in_transaction:
+                self.db.rollback()
             return False
 
     def save_roster(self, roster: list[Member]):
