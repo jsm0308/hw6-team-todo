@@ -37,5 +37,47 @@ class Result:
         return Counter(reason for _, reason in self.rejected)
 
 
+def _squash(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _find_source(evidence, messages: list[Message]) -> Message | None:
+    if not isinstance(evidence, str) or not evidence.strip():
+        return None
+    quote = _squash(evidence)
+    return next((m for m in messages if quote in _squash(m.text)), None)
+
+
+def _canonical(who, roster: list[Member]) -> str | None:
+    if not isinstance(who, str):
+        return None
+    who = who.strip().lstrip("@")
+    return next((m.name for m in roster if who == m.name or who in m.aliases), None)
+
+
 def validate_items(items: list, messages: list[Message], roster: list[Member]) -> Result:
-    return Result()
+    result, used_ids = Result(), set()
+    for raw in items:
+        if not isinstance(raw, dict) or not isinstance(raw.get("title"), str) or not raw["title"].strip():
+            result.rejected.append((raw, "bad_format"))
+            continue
+        source = _find_source(raw.get("evidence"), messages)
+        if source is None:
+            result.rejected.append((raw, "no_evidence"))
+            continue
+        who = _canonical(raw.get("who"), roster)
+        if who is None:
+            result.rejected.append((raw, "unknown_assignee"))
+            continue
+        tid = raw.get("id") if isinstance(raw.get("id"), str) and raw["id"] not in used_ids else None
+        while tid is None or tid in used_ids:
+            tid = f"T{len(used_ids) + 1}" if tid is None else tid + "'"
+        used_ids.add(tid)
+        result.accepted.append(Task(
+            id=tid, who=who, title=raw["title"].strip(), start=source.at.date(),
+            deps=[d for d in raw.get("deps") or [] if isinstance(d, str)],
+            why=raw.get("why") if isinstance(raw.get("why"), str) else "",
+            steps=[s for s in raw.get("steps") or [] if isinstance(s, str)],
+            evidence=_squash(raw["evidence"]), source_idx=source.idx,
+        ))
+    return result
