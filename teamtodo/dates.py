@@ -23,11 +23,16 @@ def resolve_due(text, ref: date) -> date | None:
     if m := re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", s):
         return _safe_date(int(m[1]), int(m[2]), int(m[3]))
     if m := re.fullmatch(r"(\d{1,2})\s*(?:/|월)\s*(\d{1,2})\s*일?", s):
-        return _safe_date(ref.year, int(m[1]), int(m[2]))
+        due = _safe_date(ref.year, int(m[1]), int(m[2]))
+        if due and (ref - due).days > 180:  # 연말에 말한 "1/5"는 다음 해
+            due = _safe_date(ref.year + 1, int(m[1]), int(m[2]))
+        return due
     if m := re.fullmatch(r"(이번\s*주|다음\s*주)?\s*([월화수목금토일])요일", s):
         target = WEEKDAYS.index(m[2])
+        monday = ref - timedelta(days=ref.weekday())
         if m[1] and m[1].startswith("다음"):
-            monday = ref - timedelta(days=ref.weekday()) + timedelta(weeks=1)
+            return monday + timedelta(weeks=1, days=target)
+        if m[1]:  # "이번 주"는 이미 지났어도 이번 주 그 요일
             return monday + timedelta(days=target)
         return ref + timedelta(days=(target - ref.weekday()) % 7)
     return None
