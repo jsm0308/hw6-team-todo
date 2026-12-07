@@ -55,18 +55,20 @@ def _title_key(title: str) -> str:
 def merge_duplicates(tasks: list[Task]) -> list[Task]:
     kept: dict[tuple[str, str], Task] = {}
     alias: dict[str, str] = {}
+    due_from: dict[str, int] = {}  # 지금 기한이 나온 메시지 번호
     for t in tasks:
         key = (t.who, _title_key(t.title))
         if key not in kept:
             kept[key] = t
+            due_from[t.id] = t.source_idx if t.due else -1
             continue
         first = kept[key]
         alias[t.id] = first.id
         first.steps += [s for s in t.steps if s not in first.steps]
         first.deps += [d for d in t.deps if d not in first.deps]
-        if t.due and t.source_idx >= first.source_idx:
-            first.due = t.due
+        if t.due and t.source_idx > due_from[first.id]:
+            first.due, due_from[first.id] = t.due, t.source_idx
     merged = list(kept.values())
     for t in merged:
-        t.deps = list(dict.fromkeys(alias.get(d, d) for d in t.deps))
+        t.deps = [d for d in dict.fromkeys(alias.get(d, d) for d in t.deps) if d != t.id]
     return merged

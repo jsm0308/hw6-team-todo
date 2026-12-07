@@ -23,6 +23,7 @@ JSON 객체 하나로만 답한다: {"tasks": [{"id": "T1", "who": "팀원 이�
 DUE = re.compile(r"(?:(?:이번|다음)\s*주\s*)?(?:[월화수목금토일]요일|오늘|내일|모레|\d{1,2}/\d{1,2}|\d{1,2}월\s*\d{1,2}일)(?:까지)?")
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+|\n")
 NOISE_WORD = re.compile(r"^[ㅠㅜㅋㅎ~!.?^]+$")
+TRAILING_NOISE = re.compile(r"[ㅠㅜㅋㅎ~!.^]+$")
 PRONOUNS = {"내가", "나는", "나도", "제가", "저는", "저도"}
 FILLERS = {"아", "앗", "그리고", "그럼", "근데", "그래서", "일단", "아무튼"}
 ASK_WORDS = {"부탁", "부탁해", "부탁해요", "부탁드립니다", "부탁드려요"}
@@ -96,9 +97,10 @@ def rule_extract(messages: list[Message]) -> list[dict]:
                 words.pop()
             if not words:
                 continue
-            last = words[-1].rstrip(".!~")
+            last = TRAILING_NOISE.sub("", words[-1])
             if words[0].startswith("@") and len(words) > 2 and _is_request(last):
-                who, title = words[0][1:], _clean_title(words[1:-1])
+                who = words[0][1:].rstrip(",:;").removesuffix("님")
+                title = _clean_title(words[1:-1])
             elif _is_promise(last):
                 who, title = m.speaker, _clean_title(words[:-1])
             else:
