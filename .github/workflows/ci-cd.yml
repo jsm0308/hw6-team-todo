@@ -86,7 +86,7 @@ jobs:
           # 키는 배포 단계에서만 받아 컨테이너 환경변수로 넘긴다(명령줄에는 이름만 쓴다).
           FACTCHAT_API_KEY: ${{ secrets.FACTCHAT_API_KEY }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
-          SMTP_USER: ${{ vars.SMTP_USER || 'jsmjsm030804@gmail.com' }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
           EMAIL_SEND_ENABLED: ${{ vars.EMAIL_SEND_ENABLED || '1' }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -96,18 +96,19 @@ jobs:
           $backup = "$name-previous-$env:GITHUB_RUN_ID"
           $url = 'http://127.0.0.1:10006/health'
 
-          function Docker { & docker @args; if ($LASTEXITCODE -ne 0) { throw "docker $($args[0]) failed" } }
+          # PowerShell 함수 이름은 대소문자를 구분하지 않아 'Docker'로 지으면 docker 호출이 자기 자신을 부른다.
+          function Invoke-Docker { & docker @args; if ($LASTEXITCODE -ne 0) { throw "docker $($args[0]) failed" } }
 
-          Docker pull $image
+          Invoke-Docker pull $image
           $had = @(docker ps -a --format '{{.Names}}') -contains $name
           if ($had) {
             $prevVersion = try { (Invoke-RestMethod $url -TimeoutSec 3).version } catch { 'unknown' }
             Write-Host "Previous version: $prevVersion"
-            Docker stop $name
-            Docker rename $name $backup
+            Invoke-Docker stop $name
+            Invoke-Docker rename $name $backup
           }
           try {
-            Docker run -d --name $name --restart unless-stopped `
+            Invoke-Docker run -d --name $name --restart unless-stopped `
               -p 127.0.0.1:10006:8000 `
               --mount "source=$volume,target=/app/data" `
               -e APP_VERSION=$env:TAG -e FACTCHAT_API_KEY -e SMTP_PASSWORD -e SMTP_USER -e EMAIL_SEND_ENABLED `
@@ -125,10 +126,10 @@ jobs:
             $failure = $_
             docker logs $name
             docker rm -f $name
-            if ($had) { Docker rename $backup $name; Docker start $name; Write-Host 'Rolled back to the previous container.' }
+            if ($had) { Invoke-Docker rename $backup $name; Invoke-Docker start $name; Write-Host 'Rolled back to the previous container.' }
             throw $failure
           }
-          if ($had) { Docker rm $backup }
+          if ($had) { Invoke-Docker rm $backup }
           @(
             '## Deployed',
             "- Image: $image",
