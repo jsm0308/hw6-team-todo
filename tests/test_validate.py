@@ -55,6 +55,28 @@ def test_assignee_not_in_roster_is_discarded():
     assert r.counts["unknown_assignee"] == 1
 
 
+# 규칙 3: 상대 기한은 근거 메시지 날짜 기준, 메시지보다 앞선 마감은 버린다
+def test_relative_due_is_resolved_from_the_evidence_message_date():
+    r = validate_items([item(due_text="내일까지", due="2026-01-01")], MSGS, ROSTER)
+    assert r.accepted[0].due == date(2026, 12, 8)
+
+
+def test_iso_due_is_used_when_there_is_no_due_text():
+    r = validate_items([item(due="2026-12-10")], MSGS, ROSTER)
+    assert r.accepted[0].due == date(2026, 12, 10)
+
+
+def test_due_before_the_message_date_is_discarded_as_bad_due():
+    r = validate_items([item(due="2026-12-01")], MSGS, ROSTER)
+    assert r.accepted == []
+    assert r.counts["bad_due"] == 1
+
+
+def test_item_without_any_due_is_kept_with_no_due():
+    r = validate_items([item()], MSGS, ROSTER)
+    assert r.accepted[0].due is None
+
+
 # 형식 검증
 def test_non_object_or_titleless_item_is_discarded_as_bad_format():
     r = validate_items(["그냥 문장", item(title="")], MSGS, ROSTER)
